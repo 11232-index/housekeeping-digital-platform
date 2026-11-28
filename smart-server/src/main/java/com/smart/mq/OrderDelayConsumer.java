@@ -143,14 +143,21 @@ public class OrderDelayConsumer {
             log.info("延迟消息：已提醒员工跟进未接单订单，id={}", orderId);
         }
 
-        // 二级超时：距服务开始不足 N 小时仍无人接单
+        // 二级超时：有预约时间的订单看「距服务开始不足 N 小时」；
+        // 服务订单没有预约时间（scheduleDate / scheduleTime 为空），改用「指派后超过 N 小时」判断。
+        // 之前解析失败直接 return 会让 30 分钟提醒和超时退款都走不到，这里改为以指派时间为基准继续检查。
         LocalDateTime serviceStart = ScheduleTimeUtil.parseStart(
                 order.getScheduleDate(), order.getScheduleTime());
-        if (serviceStart == null) {
-            log.warn("延迟消息：订单时段无法解析，停止检查，id={}", orderId);
+        boolean timeout;
+        if (serviceStart != null) {
+            timeout = !serviceStart.minusHours(acceptTimeoutHours).isAfter(now);
+        } else if (order.getAssignTime() != null) {
+            timeout = !order.getAssignTime().plusHours(acceptTimeoutHours).isAfter(now);
+        } else {
+            log.warn("延迟消息：订单既无预约时间也无指派时间，停止检查，id={}", orderId);
             return;
         }
-        if (!serviceStart.minusHours(acceptTimeoutHours).isAfter(now)) {
+        if (timeout) {
             int rows = orderMapper.timeoutToRefundCas(
                     orderId, Order.STATUS_PENDING_ACCEPT, Order.STATUS_REFUNDING, CANCEL_REASON_ACCEPT_TIMEOUT);
             if (rows > 0) {
